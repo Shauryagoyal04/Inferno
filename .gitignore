@@ -1,0 +1,10 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+config/inferno.yaml
+*.egg-info/
+dist/
+.DS_Store
+.ruff_cache/

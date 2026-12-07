@@ -1,0 +1,37 @@
+# Smoke-test config: everything points at scripts/mock_upstream.py (no real API keys needed).
+#   python scripts/mock_upstream.py --port 9999
+#   MOCK_API_KEY=dummy inferno serve --config config/inferno.mock.yaml
+
+server:
+  host: 127.0.0.1
+  port: 8787
+
+providers:
+  - name: anthropic
+    protocol: anthropic
+    base_url: http://127.0.0.1:9999
+    auth: passthrough
+
+  - name: mock
+    protocol: openai
+    base_url: http://127.0.0.1:9999/v1
+    auth: inject
+    api_key_env: MOCK_API_KEY
+
+virtual_models:
+  auto:  { provider: mock, model: mock-fast }
+  fast:  { provider: mock, model: mock-fast }
+  smart: { provider: mock, model: mock-smart }
+
+defaults:
+  anthropic: anthropic
+  openai: mock
+
+observability:
+  log_format: pretty
+  log_level: INFO
+  jsonl_path: null
+  recent_buffer: 500
+  capture_bodies: false
+
+pricing: {}

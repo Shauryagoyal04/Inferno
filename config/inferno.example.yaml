@@ -1,0 +1,112 @@
+# Inferno config. Copy to config/inferno.yaml and edit.
+# Secrets are NEVER written here: each provider names the env var holding its key (see .env.example).
+# Model IDs on free tiers change often. Check each provider's model list before use.
+
+server:
+  host: 127.0.0.1
+  port: 8787
+  # local_token: change-me   # optional: agents must send this as their API key
+
+providers:
+  # Anthropic: pass-through auth, so Claude Code keeps using its own login.
+  - name: anthropic
+    protocol: anthropic
+    base_url: https://api.anthropic.com
+    auth: passthrough
+
+  # Google AI Studio (Gemini) - OpenAI-compatible endpoint, free tier
+  - name: gemini
+    protocol: openai
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai
+    auth: inject
+    api_key_env: GEMINI_API_KEY
+
+  # Groq - free tier, very fast
+  - name: groq
+    protocol: openai
+    base_url: https://api.groq.com/openai/v1
+    auth: inject
+    api_key_env: GROQ_API_KEY
+
+  # Cerebras - free tier, very fast, smaller context on free tier
+  - name: cerebras
+    protocol: openai
+    base_url: https://api.cerebras.ai/v1
+    auth: inject
+    api_key_env: CEREBRAS_API_KEY
+
+  # OpenRouter - many ":free" models behind one key (low daily cap)
+  - name: openrouter
+    protocol: openai
+    base_url: https://openrouter.ai/api/v1
+    auth: inject
+    api_key_env: OPENROUTER_API_KEY
+
+  # Cloudflare Workers AI - 10k neurons/day free
+  - name: cloudflare
+    protocol: openai
+    base_url: https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/v1
+    auth: inject
+    api_key_env: CLOUDFLARE_API_TOKEN
+
+# Virtual models the agent selects. In the POC each maps to one fixed target;
+# later, pipeline stages (Jev decider, escalation) choose the target per step.
+virtual_models:
+  auto:  { provider: gemini, model: gemini-3.5-flash }
+  fast:  { provider: groq,   model: openai/gpt-oss-120b }
+  smart: { provider: gemini, model: gemini-3.5-flash }
+
+defaults:
+  anthropic: anthropic   # provider for /v1/messages when model isn't virtual/aliased
+  openai: gemini         # provider for /openai/v1/* when model isn't virtual/aliased
+
+observability:
+  log_format: pretty      # pretty | json
+  log_level: INFO
+  jsonl_path: ~/.inferno/requests.jsonl   # metadata only, no conversation content
+  recent_buffer: 500
+  capture_bodies: false   # debug only: redacted full bodies to capture_dir
+
+# Optimization stages, run in the order listed. Empty = pure pass-through (the baseline).
+#   no_llm_fast_path  answers session-title calls inside Inferno: no model call, ~0 ms
+#   context_pruner    trims old, large, low-relevance tool outputs (Cloudflare reranker → Jev →
+#                     rules); decisions are sticky so prompt caches keep hitting
+#   jev_router        per step: rules, then Jev, pick `fast` for easy steps, `strong` for hard
+#                     ones; any failure keeps the model the agent asked for
+#   side_call_router  tool-less side calls on auto/smart go to `fast` (superseded by the above)
+# Recommended: [no_llm_fast_path, context_pruner, jev_router]
+pipeline:
+  stages: []
+  fast_path:  { from_models: [auto, smart, fast] }
+  pruner:
+    from_models: [auto, smart, fast]
+    keep_recent: 3           # newest N tool results are never touched
+    min_chars: 2000          # smaller outputs are never touched
+    keep_threshold: 0.1      # relevance >= this keeps an output whole (reranker: relevant ~0.5, noise <0.001)
+    scorers: [cloudflare, jev, rules]
+  jev_router:
+    from_models: [auto]
+    fast: fast               # virtual model for easy steps
+    strong: null             # virtual model for hard steps; null = keep what the agent asked
+    fast_steps: [inspect]    # inspect | edit | diagnose | answer
+    min_confidence: 0.6
+    strong_probability: 0.5
+    fast_max_request_bytes: 40000   # Groq free tier: 8k tokens/min, so big steps stay put
+  side_call: { from_models: [auto, smart], to: fast }
+
+# Non-chat model services the pipeline calls itself. Keys come from env vars (see .env.example).
+services:
+  jev:                       # TypeSafe AI Jev decision model via Vercel AI Gateway
+    base_url: https://ai-gateway.vercel.sh/v1
+    api_key_env: AI_GATEWAY_API_KEY
+    model: typesafe-ai/jev
+    timeout_seconds: 2.0
+    zero_data_retention: true
+  cloudflare_reranker:       # Workers AI, free tier 10k neurons/day
+    base_url: https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai
+    api_key_env: CLOUDFLARE_API_TOKEN
+    model: "@cf/baai/bge-reranker-base"
+    timeout_seconds: 3.0
+
+# Optional cost estimates, USD per million tokens. Free tiers: leave at 0.
+pricing: {}
